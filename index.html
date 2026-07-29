@@ -63,6 +63,7 @@
     <div class="pill"><span id="dHead" class="dot"></span>Kompas <b id="tHead">—</b></div>
     <div class="pill"><span id="dDem" class="dot"></span><b id="tDem">Terrein…</b></div>
     <div class="pill"><b id="tPeaks">0</b> pieken</div>
+    <div class="pill" id="bPanel" style="pointer-events:auto; cursor:pointer"><b>⚙ sliders</b></div>
   </div>
 
   <div id="toast"></div>
@@ -331,12 +332,12 @@ function smoothHeading(hd) {
   else { _hs = a*s + (1-a)*_hs; _hc = a*c + (1-a)*_hc; }
   return (toDeg(Math.atan2(_hs, _hc)) + 360) % 360;
 }
-/* Kompasrichting uit alpha/beta/gamma via de rotatiematrix.
-   De simpele (360 − alpha) klopt alleen als de telefoon plat ligt; houd je hem
-   rechtop (beta ≈ 90°, precies de stand om naar de horizon te kijken) dan raken
-   de Euler-hoeken in gimbal lock en springt alpha alle kanten op. Daarom
-   projecteren we de kijkrichting van de achtercamera (−Z van het scherm) op het
-   horizontale vlak — die projectie blijft stabiel als de telefoon verticaal staat. */
+/* Kompasrichting én kanteling uit alpha/beta/gamma via de rotatiematrix.
+   De simpele (360 − alpha) en (beta − 90) kloppen alleen als de telefoon plat
+   ligt resp. in portretstand staat. We projecteren daarom de kijkrichting van
+   de achtercamera (−Z van het scherm): de horizontale projectie geeft de
+   kompasrichting, de verticale component de kanteling. Dat werkt in portret én
+   landschap, en blijft stabiel als de telefoon rechtop staat (geen gimbal lock). */
 function compassHeading(alpha, beta, gamma) {
   const cZ = Math.cos(toRad(alpha)), sZ = Math.sin(toRad(alpha));
   const cX = Math.cos(toRad(beta)),  sX = Math.sin(toRad(beta));
@@ -344,6 +345,17 @@ function compassHeading(alpha, beta, gamma) {
   const Vx = -cZ*sY - sZ*sX*cY;   // oost-component van de kijkrichting
   const Vy = -sZ*sY + cZ*sX*cY;   // noord-component
   return (toDeg(Math.atan2(Vx, Vy)) + 360) % 360;
+}
+function viewPitch(beta, gamma) {
+  // op-component van de kijkrichting; 0 = horizon, + = omhoog
+  const Vz = -Math.cos(toRad(beta)) * Math.cos(toRad(gamma));
+  return toDeg(Math.asin(clamp(Vz, -1, 1)));
+}
+// Schermrotatie (0/90/180/270): nodig om iOS' webkitCompassHeading, dat aan de
+// bovenkant van het toestel hangt, naar de kijkrichting van de camera te draaien.
+function screenAngle() {
+  return (screen.orientation && screen.orientation.angle != null)
+    ? screen.orientation.angle : (window.orientation || 0);
 }
 /* Belangrijk: we luisteren naar twee event-soorten, maar mogen ze nooit mengen.
    "deviceorientationabsolute" is het echte kompas (magnetometer, t.o.v. noorden);
@@ -357,7 +369,8 @@ function onOrient(ev) {
   let hd = null;
   const isAbs = ev.type === "deviceorientationabsolute" || ev.absolute === true;
   if (isAbs) _sawAbsolute = true;
-  if (typeof ev.webkitCompassHeading === "number") hd = ev.webkitCompassHeading;
+  if (typeof ev.webkitCompassHeading === "number")
+    hd = (ev.webkitCompassHeading + screenAngle() + 360) % 360;
   else if (_sawAbsolute && !isAbs) hd = null;   // relatieve bron overslaan
   else if (ev.alpha != null && ev.beta != null && ev.gamma != null)
     hd = compassHeading(ev.alpha, ev.beta, ev.gamma);
@@ -366,8 +379,8 @@ function onOrient(ev) {
     state.heading = smoothHeading(hd);
     setDot("dHead","ok"); el("tHead").textContent = Math.round(state.heading)+"°";
   }
-  if (ev.beta != null) {                               // 0 = horizon, + = omhoog
-    const p = ev.beta - 90;
+  if (ev.beta != null && ev.gamma != null) {           // 0 = horizon, + = omhoog
+    const p = viewPitch(ev.beta, ev.gamma);
     _pitchS = (_pitchS == null) ? p : CFG.pitchSmooth*p + (1-CFG.pitchSmooth)*_pitchS;
     state.pitch = _pitchS;
   }
@@ -626,6 +639,7 @@ async function begin(demo) {
 
 el("bStart").onclick = () => begin(false);
 el("bDemo").onclick  = () => begin(true);
+el("bPanel").onclick = () => el("panel").classList.toggle("hidden");
 el("bReload").onclick = () => loadPeaks();
 el("bAll").onclick = () => { state.showAll = !state.showAll;
   el("bAll").textContent = "Toon: " + (state.showAll ? "alle" : "zichtbaar");
