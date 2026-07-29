@@ -420,8 +420,38 @@ function draw() {
   }
 
   const heading = (state.demo ? state.demoBearing : state.heading);
-  if (heading == null || !state.peaks.length) return;
+  if (heading == null) return;
   const effHeading = (heading + state.headingOffset + 360) % 360;
+
+  // Bergkam-silhouet: profiel van elevatiehoeken projecteren als lijn.
+  if (SKY.prof) {
+    const bins = SKY.prof.length;
+    const line = [];
+    for (let px = 0; px <= W; px += 2) {
+      const az = (effHeading + ((px - cx) / (W/2)) * (hFov/2) + 360) % 360;
+      const fb = az / SKY.step;
+      const i0 = Math.floor(fb) % bins, i1 = (i0 + 1) % bins;
+      const e0 = SKY.prof[i0], e1 = SKY.prof[i1];
+      if (isNaN(e0) || isNaN(e1)) { line.push(null); continue; }
+      const e = e0 + (e1 - e0) * (fb - Math.floor(fb));
+      line.push(cy - ((e - state.pitch) / (vFov/2)) * (H/2));
+    }
+    ctx.save();
+    // donkere onderlijn + lichte bovenlijn zodat hij op elke lucht leesbaar is
+    for (const [lw, col] of [[3.5, "rgba(4,20,34,.55)"], [1.5, "rgba(94,200,255,.9)"]]) {
+      ctx.lineWidth = lw; ctx.strokeStyle = col;
+      ctx.beginPath();
+      let pen = false;
+      for (let i = 0; i < line.length; i++) {
+        if (line[i] == null) { pen = false; continue; }
+        if (!pen) { ctx.moveTo(i*2, line[i]); pen = true; }
+        else ctx.lineTo(i*2, line[i]);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  if (!state.peaks.length) return;
 
   const list = state.peaks.filter(p => state.showAll || p.visible);
   // Verste eerst tekenen zodat dichtbije labels bovenop komen.
@@ -465,6 +495,41 @@ function roundRect(x,y,w,h,r){ ctx.beginPath();
   ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r);
   ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
 
+/* ---------- 6b. Skyline: silhouet van de bergkammen ----------
+   Voor elke kompasrichting (stap 0.5°) marchen we door het DEM en onthouden
+   de grootste elevatiehoek langs die zichtlijn: dat is waar de bergkam de
+   lucht raakt. Het resultaat is een 360°-profiel dat we in draw() als lijn
+   over het beeld projecteren. De berekening loopt in stukjes van ~12 ms
+   zodat de UI niet hapert, en wordt herhaald bij elke "Pieken opnieuw". */
+const SKY = { step: 0.5, prof: null, computing: false };
+function computeSkyline() {
+  if (!state.obs || SKY.computing) return;
+  SKY.computing = true;
+  const bins = Math.round(360 / SKY.step);
+  const prof = new Float32Array(bins).fill(NaN);
+  const h0 = state.obs.alt + CFG.eyeHeight;
+  const { lat, lon } = state.obs;
+  const maxD = state.radiusKm * 1000;
+  let b = 0;
+  (function chunk() {
+    const t0 = performance.now();
+    for (; b < bins && performance.now() - t0 < 12; b++) {
+      let best = -Infinity;
+      // Stap groeit mee met de afstand: veraf is minder detail nodig.
+      for (let s = 120; s < maxD; s += Math.max(CFG.raySampleStep, s * 0.03)) {
+        const [plat, plon] = destPoint(lat, lon, s, b * SKY.step);
+        const t = DEM.elevation(plat, plon);
+        if (t == null) continue;
+        const a = elevationAngle(s, t, h0);
+        if (a > best) best = a;
+      }
+      prof[b] = isFinite(best) ? best : NaN;
+    }
+    if (b < bins) setTimeout(chunk, 0);
+    else { SKY.prof = prof; SKY.computing = false; }
+  })();
+}
+
 /* ---------- 7. Verwerking pieken ---------- */
 async function loadPeaks() {
   if (!state.obs) { toast("Wacht op GPS…"); return; }
@@ -484,6 +549,7 @@ async function loadPeaks() {
   if (r.loaded === 0) { setDot("dDem","err"); el("tDem").textContent = r.bad ? "Terrein geblokkeerd" : "Geen terrein"; }
   else { setDot("dDem","ok"); el("tDem").textContent = "Terrein " + r.loaded + "/" + r.tot; }
 
+  computeSkyline();
   state.peaks = raw.map(p => computePeak(state.obs, p))
                    .sort((a,b) => a.dist - b.dist);
   const vis = state.peaks.filter(p => p.visible).length;
