@@ -80,8 +80,8 @@
     </div>
     <div class="row">
       <label>Stabiliteit</label>
-      <input id="sStab" type="range" min="4" max="45" step="1" value="15" />
-      <span class="val" id="vStab">rustig</span>
+      <input id="sStab" type="range" min="4" max="45" step="1" value="8" />
+      <span class="val" id="vStab">heel rustig</span>
     </div>
     <div class="row">
       <label>Straal</label>
@@ -131,7 +131,7 @@ const CFG = {
   raySampleStep: 60,           // stap langs zichtlijn (m)
   minPeakProminence: 0,        // (nog niet gebruikt) filter op prominentie
   demTileBudget: 64,           // max aantal tiles om te laden
-  headingSmooth: 0.15,         // low-pass op kompas (lager = rustiger, hoger = sneller)
+  headingSmooth: 0.08,         // low-pass op kompas (lager = rustiger, hoger = sneller)
   pitchSmooth: 0.25            // low-pass op kanteling
 };
 const R_EFF = CFG.earthR / (1 - CFG.refractionK); // effectieve straal (kromming+refractie)
@@ -343,10 +343,20 @@ function compassHeading(alpha, beta, gamma) {
   const Vy = -sZ*sY + cZ*sX*cY;   // noord-component
   return (toDeg(Math.atan2(Vx, Vy)) + 360) % 360;
 }
+/* Belangrijk: we luisteren naar twee event-soorten, maar mogen ze nooit mengen.
+   "deviceorientationabsolute" is het echte kompas (magnetometer, t.o.v. noorden);
+   het gewone "deviceorientation" is op Android een RELATIEVE sensor met een
+   willekeurig nulpunt. Vuren beide, dan wisselt de richting continu tussen twee
+   verschillende referenties en schiet het kompas tientallen graden heen en weer.
+   Zodra er absolute events binnenkomen, negeren we daarom de relatieve. */
+let _sawAbsolute = false;
 function onOrient(ev) {
   // iOS geeft webkitCompassHeading (t.o.v. echt noorden). Anders alpha/beta/gamma.
   let hd = null;
+  const isAbs = ev.type === "deviceorientationabsolute" || ev.absolute === true;
+  if (isAbs) _sawAbsolute = true;
   if (typeof ev.webkitCompassHeading === "number") hd = ev.webkitCompassHeading;
+  else if (_sawAbsolute && !isAbs) hd = null;   // relatieve bron overslaan
   else if (ev.alpha != null && ev.beta != null && ev.gamma != null)
     hd = compassHeading(ev.alpha, ev.beta, ev.gamma);
   else if (ev.alpha != null) hd = (360 - ev.alpha) % 360;
