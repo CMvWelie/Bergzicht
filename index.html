@@ -329,10 +329,26 @@ function smoothHeading(hd) {
   else { _hs = a*s + (1-a)*_hs; _hc = a*c + (1-a)*_hc; }
   return (toDeg(Math.atan2(_hs, _hc)) + 360) % 360;
 }
+/* Kompasrichting uit alpha/beta/gamma via de rotatiematrix.
+   De simpele (360 − alpha) klopt alleen als de telefoon plat ligt; houd je hem
+   rechtop (beta ≈ 90°, precies de stand om naar de horizon te kijken) dan raken
+   de Euler-hoeken in gimbal lock en springt alpha alle kanten op. Daarom
+   projecteren we de kijkrichting van de achtercamera (−Z van het scherm) op het
+   horizontale vlak — die projectie blijft stabiel als de telefoon verticaal staat. */
+function compassHeading(alpha, beta, gamma) {
+  const cZ = Math.cos(toRad(alpha)), sZ = Math.sin(toRad(alpha));
+  const cX = Math.cos(toRad(beta)),  sX = Math.sin(toRad(beta));
+  const cY = Math.cos(toRad(gamma)), sY = Math.sin(toRad(gamma));
+  const Vx = -cZ*sY - sZ*sX*cY;   // oost-component van de kijkrichting
+  const Vy = -sZ*sY + cZ*sX*cY;   // noord-component
+  return (toDeg(Math.atan2(Vx, Vy)) + 360) % 360;
+}
 function onOrient(ev) {
-  // iOS geeft webkitCompassHeading (t.o.v. echt noorden). Anders alpha.
+  // iOS geeft webkitCompassHeading (t.o.v. echt noorden). Anders alpha/beta/gamma.
   let hd = null;
   if (typeof ev.webkitCompassHeading === "number") hd = ev.webkitCompassHeading;
+  else if (ev.alpha != null && ev.beta != null && ev.gamma != null)
+    hd = compassHeading(ev.alpha, ev.beta, ev.gamma);
   else if (ev.alpha != null) hd = (360 - ev.alpha) % 360;
   if (hd != null) {
     state.heading = smoothHeading(hd);
