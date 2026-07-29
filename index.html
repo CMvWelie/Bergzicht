@@ -79,6 +79,11 @@
       <span class="val" id="vFov">60°</span>
     </div>
     <div class="row">
+      <label>Stabiliteit</label>
+      <input id="sStab" type="range" min="4" max="45" step="1" value="15" />
+      <span class="val" id="vStab">rustig</span>
+    </div>
+    <div class="row">
       <label>Straal</label>
       <input id="sRadius" type="range" min="5" max="60" step="5" value="30" />
       <span class="val" id="vRadius">30 km</span>
@@ -125,7 +130,9 @@ const CFG = {
   eyeHeight: 1.6,              // ooghoogte boven maaiveld (m)
   raySampleStep: 60,           // stap langs zichtlijn (m)
   minPeakProminence: 0,        // (nog niet gebruikt) filter op prominentie
-  demTileBudget: 64            // max aantal tiles om te laden
+  demTileBudget: 64,           // max aantal tiles om te laden
+  headingSmooth: 0.15,         // low-pass op kompas (lager = rustiger, hoger = sneller)
+  pitchSmooth: 0.25            // low-pass op kanteling
 };
 const R_EFF = CFG.earthR / (1 - CFG.refractionK); // effectieve straal (kromming+refractie)
 
@@ -313,14 +320,30 @@ function startGeo() {
   { enableHighAccuracy:true, maximumAge:5000, timeout:20000 });
 }
 
+// Low-pass filter op de kompasrichting. We middelen via sin/cos zodat de
+// sprong van 359°->0° geen probleem is (anders zou het filter "terugklappen").
+let _hs = null, _hc = null, _pitchS = null;
+function smoothHeading(hd) {
+  const a = CFG.headingSmooth, r = toRad(hd), s = Math.sin(r), c = Math.cos(r);
+  if (_hs == null) { _hs = s; _hc = c; }
+  else { _hs = a*s + (1-a)*_hs; _hc = a*c + (1-a)*_hc; }
+  return (toDeg(Math.atan2(_hs, _hc)) + 360) % 360;
+}
 function onOrient(ev) {
   // iOS geeft webkitCompassHeading (t.o.v. echt noorden). Anders alpha.
   let hd = null;
   if (typeof ev.webkitCompassHeading === "number") hd = ev.webkitCompassHeading;
-  else if (ev.alpha != null) hd = ev.absolute ? (360 - ev.alpha) % 360 : (360 - ev.alpha) % 360;
-  if (hd != null) { state.heading = hd; setDot("dHead","ok"); el("tHead").textContent = Math.round(hd)+"°"; }
-  if (ev.beta != null)  state.pitch = ev.beta - 90;   // 0 = horizon, + = omhoog
-  if (ev.gamma != null) state.roll  = ev.gamma;
+  else if (ev.alpha != null) hd = (360 - ev.alpha) % 360;
+  if (hd != null) {
+    state.heading = smoothHeading(hd);
+    setDot("dHead","ok"); el("tHead").textContent = Math.round(state.heading)+"°";
+  }
+  if (ev.beta != null) {                               // 0 = horizon, + = omhoog
+    const p = ev.beta - 90;
+    _pitchS = (_pitchS == null) ? p : CFG.pitchSmooth*p + (1-CFG.pitchSmooth)*_pitchS;
+    state.pitch = _pitchS;
+  }
+  if (ev.gamma != null) state.roll = ev.gamma;
 }
 async function startOrientation() {
   const DOE = window.DeviceOrientationEvent;
@@ -473,6 +496,8 @@ el("bAll").onclick = () => { state.showAll = !state.showAll;
 
 el("sHeading").oninput = e => { state.headingOffset = +e.target.value; el("vHeading").textContent = e.target.value+"°"; };
 el("sFov").oninput     = e => { state.fov = +e.target.value; el("vFov").textContent = e.target.value+"°"; };
+el("sStab").oninput    = e => { const v = +e.target.value; CFG.headingSmooth = v/100;
+  el("vStab").textContent = v <= 12 ? "heel rustig" : v <= 22 ? "rustig" : v <= 33 ? "gemiddeld" : "snel"; };
 el("sRadius").oninput  = e => { state.radiusKm = +e.target.value; el("vRadius").textContent = e.target.value+" km"; };
 
 resize();
