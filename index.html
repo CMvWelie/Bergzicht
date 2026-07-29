@@ -94,7 +94,9 @@
     </div>
     <details id="help">
       <summary>Uitleg &amp; tips</summary>
-      <p>Richt de camera op de horizon. Staan de labels ernaast? Schuif dan met “Kompas bijstellen”.
+      <p>Richt de camera op de horizon. Staan de lijnen of labels ernaast? Sleep dan met je vinger
+      over het beeld tot de kamlijn op de echte bergkam ligt: opzij voor het kompas, omhoog/omlaag
+      voor de kanteling. Fijnafstemmen kan ook met “Kompas bijstellen”.
       Magnetische kompassen wijken snel 5–15° af. “Kijkhoek” past de projectie aan je cameralens aan.
       De zichtbaarheidscheck gebruikt gratis hoogtedata (AWS Terrarium); zonder internet of bij
       geblokkeerde data toont de app alle pieken zonder terreincheck.</p>
@@ -303,7 +305,7 @@ function computePeak(obs, peak) {
 
 /* ---------- 5. Sensoren (GPS, kompas, camera) ---------- */
 const state = {
-  obs:null, heading:null, pitch:0, roll:0, headingOffset:0,
+  obs:null, heading:null, pitch:0, roll:0, headingOffset:0, pitchOffset:0,
   fov:60, radiusKm:30, peaks:[], showAll:false, demoBearing:0, demo:false
 };
 
@@ -406,7 +408,7 @@ function draw() {
   const vFov = hFov * (H / W);
 
   // Horizonlijn: elevatie 0° door dezelfde projectie als de pieken.
-  const yh = cy + (state.pitch / (vFov/2)) * (H/2);
+  const yh = cy + ((state.pitch + state.pitchOffset) / (vFov/2)) * (H/2);
   if (yh > -10 && yh < H + 10) {
     ctx.save();
     ctx.strokeStyle = "rgba(238,244,251,.35)"; ctx.lineWidth = 1;
@@ -423,72 +425,80 @@ function draw() {
   if (heading == null) return;
   const effHeading = (heading + state.headingOffset + 360) % 360;
 
-  // Bergkam-silhouet: profiel van elevatiehoeken projecteren als lijn.
-  if (SKY.prof) {
-    const bins = SKY.prof.length;
-    const line = [];
-    for (let px = 0; px <= W; px += 2) {
-      const az = (effHeading + ((px - cx) / (W/2)) * (hFov/2) + 360) % 360;
-      const fb = az / SKY.step;
-      const i0 = Math.floor(fb) % bins, i1 = (i0 + 1) % bins;
-      const e0 = SKY.prof[i0], e1 = SKY.prof[i1];
-      if (isNaN(e0) || isNaN(e1)) { line.push(null); continue; }
-      const e = e0 + (e1 - e0) * (fb - Math.floor(fb));
-      line.push(cy - ((e - state.pitch) / (vFov/2)) * (H/2));
-    }
+  // Bergkammen: nabije banden als dunne lijnen, buitenste skyline benadrukt.
+  if (SKY.bands) {
     ctx.save();
-    // donkere onderlijn + lichte bovenlijn zodat hij op elke lucht leesbaar is
-    for (const [lw, col] of [[3.5, "rgba(4,20,34,.55)"], [1.5, "rgba(94,200,255,.9)"]]) {
-      ctx.lineWidth = lw; ctx.strokeStyle = col;
-      ctx.beginPath();
-      let pen = false;
-      for (let i = 0; i < line.length; i++) {
-        if (line[i] == null) { pen = false; continue; }
-        if (!pen) { ctx.moveTo(i*2, line[i]); pen = true; }
-        else ctx.lineTo(i*2, line[i]);
+    for (let i = 0; i < SKY.bands.length; i++) {
+      const path = profilePath(SKY.bands[i], cx, cy, W, H, hFov, vFov, effHeading);
+      if (i < SKY.bands.length - 1) {
+        ctx.lineWidth = 2.5; ctx.strokeStyle = "rgba(255,255,255,.30)"; ctx.stroke(path);
+        ctx.lineWidth = 1;   ctx.strokeStyle = "rgba(11,22,34,.65)";    ctx.stroke(path);
+      } else {
+        ctx.lineWidth = 3.5; ctx.strokeStyle = "rgba(4,20,34,.55)";     ctx.stroke(path);
+        ctx.lineWidth = 1.5; ctx.strokeStyle = "rgba(94,200,255,.9)";   ctx.stroke(path);
       }
-      ctx.stroke();
     }
     ctx.restore();
   }
   if (!state.peaks.length) return;
 
   const list = state.peaks.filter(p => state.showAll || p.visible);
-  // Verste eerst tekenen zodat dichtbije labels bovenop komen.
-  list.sort((a,b) => b.dist - a.dist);
-
+  const markers = [];
   for (const p of list) {
     const dAz = angDiff(p.bearing, effHeading);
     if (Math.abs(dAz) > hFov/2 + 6) continue;               // buiten beeld
     const x = cx + (dAz / (hFov/2)) * (W/2);
-    const y = cy - ((p.elev - state.pitch) / (vFov/2)) * (H/2);
+    const y = cy - ((p.elev - state.pitch - state.pitchOffset) / (vFov/2)) * (H/2);
     if (y < -40 || y > H+40) continue;
-
-    const label = p.name + (p.hT!=null ? " · " + Math.round(p.hT) + "m" : "")
-                + " · " + fmtDist(p.dist) + (p.visible ? "" : " · verdekt");
-    drawMarker(x, y, label, p.visible);
+    markers.push({ x, y, p });
   }
+  // Staan labels te dicht op elkaar, hang ze dan op verschillende hoogtes
+  // (langere geleidelijn), zoals PeakVisor doet.
+  markers.sort((a,b) => a.x - b.x);
+  let lastX = -1e9, tier = 0;
+  for (const m of markers) {
+    tier = (m.x - lastX < 34) ? (tier + 1) % 3 : 0;
+    m.lift = tier * 64;
+    lastX = m.x;
+  }
+  for (const m of markers) drawMarker(m.x, m.y, m.p, m.lift);
 }
-/* Label verticaal omhoog vanaf de top (90° gedraaid). Zo blijven labels van
-   pieken die vlak naast elkaar liggen leesbaar in plaats van elkaar te
-   overlappen. */
-function drawMarker(x, y, label, visible) {
+/* Label als schuine pil (zoals PeakVisor): witte pil met de naam, daarachter
+   een gekleurd deel met hoogte en afstand, en een dun geleidelijntje naar de
+   top. Schuin omhoog getekend zodat labels van pieken die vlak naast elkaar
+   liggen leesbaar naast elkaar blijven staan. */
+function drawMarker(x, y, p, lift) {
+  const visible = p.visible;
   ctx.save();
-  ctx.globalAlpha = visible ? 1 : 0.5;
-  const col = visible ? "#5ec8ff" : "#9fb2c6";
-  // punt op de top + korte geleidelijn omhoog
-  ctx.strokeStyle = col; ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(x, y - 5); ctx.lineTo(x, y - 24); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fillStyle = col; ctx.fill();
-  // gedraaide tekst: leest van onder naar boven
-  ctx.font = "600 13px -apple-system,Segoe UI,Roboto,sans-serif";
-  const tw = ctx.measureText(label).width;
-  ctx.translate(x, y - 28);
-  ctx.rotate(-Math.PI / 2);
-  ctx.fillStyle = "rgba(11,22,34,.82)";
-  roundRect(-5, -10, tw + 14, 20, 7); ctx.fill();
-  ctx.fillStyle = visible ? "#eef4fb" : "#c3d0de";
-  ctx.fillText(label, 2, 4.5);
+  ctx.globalAlpha = visible ? 1 : 0.55;
+  // punt op de top + geleidelijn omhoog
+  ctx.strokeStyle = "rgba(255,255,255,.85)"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(x, y - 4); ctx.lineTo(x, y - 42 - lift); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 3.5, 0, 7);
+  ctx.fillStyle = visible ? "#5ec8ff" : "#9fb2c6"; ctx.fill();
+  ctx.strokeStyle = "rgba(11,22,34,.8)"; ctx.lineWidth = 1; ctx.stroke();
+
+  const name = p.name;
+  const info = (p.hT != null ? Math.round(p.hT) + " m · " : "") + fmtDist(p.dist)
+             + (visible ? "" : " · verdekt");
+  const fName = "600 13px -apple-system,Segoe UI,Roboto,sans-serif";
+  const fInfo = "600 11px -apple-system,Segoe UI,Roboto,sans-serif";
+  ctx.font = fName; const w1 = ctx.measureText(name).width;
+  ctx.font = fInfo; const w2 = ctx.measureText(info).width;
+  const h = 22, r = h / 2, pad = 9, gap = 7;
+  const xa = pad + w1 + gap;          // begin van het gekleurde deel
+  const wTot = xa + w2 + pad;
+
+  ctx.translate(x, y - 44 - lift);
+  ctx.rotate(-Math.PI / 3);           // schuin omhoog, zoals PeakVisor
+  ctx.fillStyle = visible ? "rgba(255,255,255,.94)" : "rgba(213,222,231,.88)";
+  roundRect(-6, -h/2, wTot + 6, h, r); ctx.fill();
+  ctx.fillStyle = visible ? "#37b3ea" : "#8296aa";
+  roundRect(xa - r, -h/2, wTot - xa + r, h, r); ctx.fill();
+  ctx.fillStyle = "#12263b"; ctx.font = fName;
+  ctx.fillText(name, pad - 2, 4.5);
+  ctx.fillStyle = "#fff"; ctx.font = fInfo;
+  ctx.fillText(info, xa + 2, 4);
   ctx.restore();
 }
 function roundRect(x,y,w,h,r){ ctx.beginPath();
@@ -501,33 +511,56 @@ function roundRect(x,y,w,h,r){ ctx.beginPath();
    lucht raakt. Het resultaat is een 360°-profiel dat we in draw() als lijn
    over het beeld projecteren. De berekening loopt in stukjes van ~12 ms
    zodat de UI niet hapert, en wordt herhaald bij elke "Pieken opnieuw". */
-const SKY = { step: 0.5, prof: null, computing: false };
+const SKY = { step: 0.5, bands: null, computing: false };
 function computeSkyline() {
   if (!state.obs || SKY.computing) return;
   SKY.computing = true;
   const bins = Math.round(360 / SKY.step);
-  const prof = new Float32Array(bins).fill(NaN);
+  const maxD = state.radiusKm * 1000;
+  // Afstandsbanden: nabije kammen als aparte (subtiele) lijnen vóór de verre
+  // skyline, zoals PeakVisor. Laatste band = volledige straal.
+  const edges = [2500, 6000, 15000].filter(d => d < maxD); edges.push(maxD);
+  const profs = edges.map(() => new Float32Array(bins).fill(NaN));
   const h0 = state.obs.alt + CFG.eyeHeight;
   const { lat, lon } = state.obs;
-  const maxD = state.radiusKm * 1000;
   let b = 0;
   (function chunk() {
     const t0 = performance.now();
     for (; b < bins && performance.now() - t0 < 12; b++) {
-      let best = -Infinity;
+      let best = -Infinity, e = 0;
       // Stap groeit mee met de afstand: veraf is minder detail nodig.
       for (let s = 120; s < maxD; s += Math.max(CFG.raySampleStep, s * 0.03)) {
+        while (e < edges.length && s > edges[e]) {
+          if (isFinite(best)) profs[e][b] = best;
+          e++;
+        }
         const [plat, plon] = destPoint(lat, lon, s, b * SKY.step);
         const t = DEM.elevation(plat, plon);
         if (t == null) continue;
         const a = elevationAngle(s, t, h0);
         if (a > best) best = a;
       }
-      prof[b] = isFinite(best) ? best : NaN;
+      for (; e < edges.length; e++) if (isFinite(best)) profs[e][b] = best;
     }
     if (b < bins) setTimeout(chunk, 0);
-    else { SKY.prof = prof; SKY.computing = false; }
+    else { SKY.bands = profs; SKY.computing = false; }
   })();
+}
+// Profiel -> schermpad met de projectie van draw().
+function profilePath(prof, cx, cy, W, H, hFov, vFov, effHeading) {
+  const bins = prof.length, path = new Path2D();
+  let pen = false;
+  for (let px = 0; px <= W; px += 2) {
+    const az = (effHeading + ((px - cx) / (W/2)) * (hFov/2) + 360) % 360;
+    const fb = az / SKY.step;
+    const i0 = Math.floor(fb) % bins, i1 = (i0 + 1) % bins;
+    const e0 = prof[i0], e1 = prof[i1];
+    if (isNaN(e0) || isNaN(e1)) { pen = false; continue; }
+    const e = e0 + (e1 - e0) * (fb - Math.floor(fb));
+    const y = cy - ((e - state.pitch - state.pitchOffset) / (vFov/2)) * (H/2);
+    if (!pen) { path.moveTo(px, y); pen = true; } else path.lineTo(px, y);
+  }
+  return path;
 }
 
 /* ---------- 7. Verwerking pieken ---------- */
@@ -600,6 +633,29 @@ el("bAll").onclick = () => { state.showAll = !state.showAll;
   el("tPeaks").textContent = state.showAll ? state.peaks.length : vis; };
 
 el("sHeading").oninput = e => { state.headingOffset = +e.target.value; el("vHeading").textContent = e.target.value+"°"; };
+
+/* Kalibreren door te slepen (zoals PeakVisor): pak het lijnenspel vast en
+   schuif het over het camerabeeld. Horizontaal = kompascorrectie (zelfde als
+   de slider), verticaal = kantelingscorrectie. */
+const ov = el("overlay");
+ov.style.touchAction = "none";
+let dragId = null, dragX = 0, dragY = 0;
+ov.addEventListener("pointerdown", e => {
+  dragId = e.pointerId; dragX = e.clientX; dragY = e.clientY;
+  ov.setPointerCapture(e.pointerId);
+});
+ov.addEventListener("pointermove", e => {
+  if (e.pointerId !== dragId) return;
+  const dx = e.clientX - dragX, dy = e.clientY - dragY;
+  dragX = e.clientX; dragY = e.clientY;
+  const hFov = state.fov, vFov = hFov * (innerHeight / innerWidth);
+  state.headingOffset -= dx * hFov / innerWidth;   // beeld volgt je vinger
+  state.pitchOffset   += dy * vFov / innerHeight;
+  el("sHeading").value = clamp(state.headingOffset, -30, 30);
+  el("vHeading").textContent = state.headingOffset.toFixed(1) + "°";
+});
+addEventListener("pointerup", e => { if (e.pointerId === dragId) dragId = null; });
+addEventListener("pointercancel", e => { if (e.pointerId === dragId) dragId = null; });
 el("sFov").oninput     = e => { state.fov = +e.target.value; el("vFov").textContent = e.target.value+"°"; };
 el("sStab").oninput    = e => { const v = +e.target.value; CFG.headingSmooth = v/100;
   el("vStab").textContent = v <= 12 ? "heel rustig" : v <= 22 ? "rustig" : v <= 33 ? "gemiddeld" : "snel"; };
