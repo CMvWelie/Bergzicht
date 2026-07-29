@@ -402,11 +402,25 @@ function draw() {
   requestAnimationFrame(draw);
   ctx.clearRect(0,0,innerWidth,innerHeight);
   const W = innerWidth, H = innerHeight, cx = W/2, cy = H/2;
-  const heading = (state.demo ? state.demoBearing : state.heading);
-  if (heading == null || !state.peaks.length) return;
-
   const hFov = state.fov;
   const vFov = hFov * (H / W);
+
+  // Horizonlijn: elevatie 0° door dezelfde projectie als de pieken.
+  const yh = cy + (state.pitch / (vFov/2)) * (H/2);
+  if (yh > -10 && yh < H + 10) {
+    ctx.save();
+    ctx.strokeStyle = "rgba(238,244,251,.35)"; ctx.lineWidth = 1;
+    ctx.setLineDash([7,7]);
+    ctx.beginPath(); ctx.moveTo(0, yh); ctx.lineTo(W, yh); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(238,244,251,.55)";
+    ctx.font = "11px -apple-system,Segoe UI,Roboto,sans-serif";
+    ctx.fillText("horizon", 10, yh - 6);
+    ctx.restore();
+  }
+
+  const heading = (state.demo ? state.demoBearing : state.heading);
+  if (heading == null || !state.peaks.length) return;
   const effHeading = (heading + state.headingOffset + 360) % 360;
 
   const list = state.peaks.filter(p => state.showAll || p.visible);
@@ -420,32 +434,31 @@ function draw() {
     const y = cy - ((p.elev - state.pitch) / (vFov/2)) * (H/2);
     if (y < -40 || y > H+40) continue;
 
-    const label = p.name + (p.hT!=null ? "  " + Math.round(p.hT) + "m" : "");
-    const sub = fmtDist(p.dist) + (p.visible ? "" : "  · verdekt");
-    drawMarker(x, y, label, sub, p.visible);
+    const label = p.name + (p.hT!=null ? " · " + Math.round(p.hT) + "m" : "")
+                + " · " + fmtDist(p.dist) + (p.visible ? "" : " · verdekt");
+    drawMarker(x, y, label, p.visible);
   }
 }
-function drawMarker(x, y, label, sub, visible) {
+/* Label verticaal omhoog vanaf de top (90° gedraaid). Zo blijven labels van
+   pieken die vlak naast elkaar liggen leesbaar in plaats van elkaar te
+   overlappen. */
+function drawMarker(x, y, label, visible) {
   ctx.save();
   ctx.globalAlpha = visible ? 1 : 0.5;
-  // verticale geleidelijn + punt
-  ctx.strokeStyle = visible ? "#5ec8ff" : "#9fb2c6";
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, y+22); ctx.stroke();
-  ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fillStyle = ctx.strokeStyle; ctx.fill();
-  // labeltekst
-  ctx.font = "600 14px -apple-system,Segoe UI,Roboto,sans-serif";
-  const w1 = ctx.measureText(label).width;
-  ctx.font = "12px -apple-system,Segoe UI,Roboto,sans-serif";
-  const w2 = ctx.measureText(sub).width;
-  const bw = Math.max(w1,w2) + 16, bh = 38, bx = clamp(x - bw/2, 4, innerWidth-bw-4), by = y - bh - 8;
+  const col = visible ? "#5ec8ff" : "#9fb2c6";
+  // punt op de top + korte geleidelijn omhoog
+  ctx.strokeStyle = col; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x, y - 5); ctx.lineTo(x, y - 24); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x, y, 4, 0, 7); ctx.fillStyle = col; ctx.fill();
+  // gedraaide tekst: leest van onder naar boven
+  ctx.font = "600 13px -apple-system,Segoe UI,Roboto,sans-serif";
+  const tw = ctx.measureText(label).width;
+  ctx.translate(x, y - 28);
+  ctx.rotate(-Math.PI / 2);
   ctx.fillStyle = "rgba(11,22,34,.82)";
-  roundRect(bx, by, bw, bh, 8); ctx.fill();
+  roundRect(-5, -10, tw + 14, 20, 7); ctx.fill();
   ctx.fillStyle = visible ? "#eef4fb" : "#c3d0de";
-  ctx.font = "600 14px -apple-system,Segoe UI,Roboto,sans-serif";
-  ctx.fillText(label, bx+8, by+16);
-  ctx.fillStyle = "#9fb2c6"; ctx.font = "12px -apple-system,Segoe UI,Roboto,sans-serif";
-  ctx.fillText(sub, bx+8, by+31);
+  ctx.fillText(label, 2, 4.5);
   ctx.restore();
 }
 function roundRect(x,y,w,h,r){ ctx.beginPath();
